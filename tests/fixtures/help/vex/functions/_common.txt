@@ -1,0 +1,6 @@
+#type: include
+
+:arg:`<geometry>`:
+    #id: geometry
+
+    When running in the context of a node (such as a wrangle SOP), this argument can be an integer representing the input number.

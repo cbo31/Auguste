@@ -1,0 +1,17 @@
+= Smoke Solver (Sparse) =
+
+#type: node
+#context: dop
+#internal: smokesolver_sparse
+#icon: DOP/smokesolver
+
+"""Performs the solve step of a sparse smoke simulation."""
+
+@parameters
+
+Time Scale:
+    #id: timescale
+    A scaling factor for time inside this solver. 1 is normal speed.
+
+    :video:
+        #src: /videos/pyro/pyro_timescale.webm

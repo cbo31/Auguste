@@ -1,0 +1,14 @@
+#type: node
+#context: lop
+#internal: rendersettings
+
+= Render Settings =
+
+"""Creates or edits a UsdRenderSettings prim."""
+
+@parameters
+
+Camera:
+    #id: camera
+
+    Path to a USD camera (`UsdGeomCamera`) prim to render the scene from.

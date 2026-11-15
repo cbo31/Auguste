@@ -1,0 +1,16 @@
+#icon: SOP/scatter
+#tags: model
+
+= Scatter =
+
+"""Scatters new points randomly across a surface."""
+
+== Using Scatter == (includeme)
+
+    # Select the object you want the points to scatter randomly across.
+
+    # Click the [Icon:SOP/scatter][Scatter|Node:sop/scatter] tool on the __Model__ tab.
+
+    [Image:/images/shelf/scatter.jpg]
+
+    You can change the density of points in the [parameter editor|/ref/panes/parms].

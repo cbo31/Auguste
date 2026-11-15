@@ -1,0 +1,29 @@
+= xyzdist =
+
+#type: vex
+#context: all
+#tags: measure, proximity
+#group: measure
+
+"""Finds the distance from a point to the closest location on surface geometry."""
+
+:usage: `float xyzdist(<geometry>, vector origin)`
+
+    Finds the distance from <<origin>> to the closest location on the given geometry.
+
+:usage: `float xyzdist(<geometry>, vector origin, int &prim, vector &uv)`
+:usage: `float xyzdist(<geometry>, vector origin, int &prim, vector &uv, float maxdist)`
+
+    Also writes the primitive number and UV coordinates of the closest location.
+
+Note: Distances to packed primitives with
+non-uniform scales may not represent the actual closest point.
+
+:include _common#geometry:
+
+:arg:&uv:
+    The function overwrites this variable with the UV coordinates of the closest point.
+    You can use [Vex:primuv] to sample an attribute value at this location.
+
+:returns:
+    The distance from the origin point to the closest location on the geometry.

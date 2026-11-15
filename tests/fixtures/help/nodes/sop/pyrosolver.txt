@@ -1,0 +1,54 @@
+#type:     node
+#context:  sop
+#internal: pyrosolver
+#icon:     DOP/pyrosolver
+#since: 18.0
+
+= Pyro Solver =
+
+"""Runs a dynamic Pyro simulation."""
+
+== Overview ==
+
+The Pyro Solver is a wrapper around a DOP network to simplify the running of Pyro solves.
+
+NOTE:
+    The interface has been redesigned in Houdini 19.0.
+
+@inputs
+
+Volumes for Sourcing:
+    #id: input0
+    Provides the sources for the Pyro simulation. The [Pyro Source SOP|Node:sop/pyrosource] is a useful tool for creating source volumes.
+
+Volumes or Geometry for Collision:
+    #id: input1
+    The second input provides the collisions for the Pyro simulation.
+
+@parameters
+
+Start Frame:
+    #id: startframe
+
+    What frame on the Houdini playbar that the simulation should begin at.
+
+== Setup ==
+
+~~ General ~~
+
+Voxel Size:
+    #id: divsize
+
+    The size of a voxel in the Pyro simulation.
+
+:include /nodes/dop/smokesolver_sparse#timescale:
+
+Simulation Type:
+    #id: solver
+    By default, this solver operates in sparse mode.
+
+    Sparse:
+        Calculations are performed only in the areas of interest.
+
+    Dense:
+        Performs a full global solve everywhere within the domain.

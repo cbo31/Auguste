@@ -1,0 +1,15 @@
+= Scatter =
+
+#type: node
+#context: sop
+#internal: scatter
+#index: no
+
+"""Old version of the Scatter node."""
+
+@parameters
+
+Group:
+    #id: group
+
+    Group of primitives.
