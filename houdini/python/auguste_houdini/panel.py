@@ -154,6 +154,8 @@ class AugustePanel(QtWidgets.QWidget):
             ready, missing = find_claude() is not None, "Claude Code not found: see Settings"
         else:
             ready, missing = bool(self.settings.key()), "No API key: open Settings"
+            if self.settings.provider == "openai":  # local servers need no key, but a model must be chosen
+                ready, missing = bool(self.settings.model), "No model chosen: open Settings"
         self.status.setText(self.settings.model if ready else missing)
         self.status_dot.setStyleSheet(f"background: {C['safe'] if ready else C['accent']}; border-radius: 4px;")
 

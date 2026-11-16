@@ -54,6 +54,20 @@ def test_interface_parm_drives_the_network():
     assert train.displayNode().geometry().intrinsicValue("primitivecount") == 48
 
 
+def test_subnet_children_read_the_subnet_inputs():
+    spec = {"type": "geo", "name": "field", "children": [
+        {"type": "grid", "name": "shape"},
+        {"type": "subnet", "name": "scatter_setup", "inputs": ["shape"],
+         "children": [{"type": "scatter", "name": "points", "inputs": ["input1"]}],
+         "interface": [{"name": "count", "type": "int", "default": 10, "drives": ["points/npts"]}]},
+    ]}  # fmt: skip
+    result = run_action("build_network", {"parent": "/obj", "nodes": [spec]})
+    assert result["ok"] and result["healthy"], result
+    assert len(hou.node("/obj/field").displayNode().geometry().points()) == 10
+    bad = {"type": "geo", "name": "bad", "children": [{"type": "scatter", "name": "points", "inputs": ["input1"]}]}
+    assert "source 'input1' not found" in run_action("build_network", {"parent": "/obj", "nodes": [bad]})["errors"][0]
+
+
 def test_interface_is_rejected_outside_a_subnet():
     spec = dict(TRAIN, interface=WAGON_COUNT)
     result = run_action("build_network", {"parent": "/obj", "nodes": [spec]})

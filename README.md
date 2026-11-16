@@ -48,7 +48,8 @@ Restart Houdini, then add the **Auguste** shelf and click **Start Session**, or 
 
 - Type a request; the answer streams in. Each action shows as a line you can expand.
 - **Stop** interrupts the run. **＋** starts a new session with an empty context. The header shows the tokens used.
-- **⚙ Settings**: provider (Claude subscription or API key), model, turn limit, token limit per request.
+- **⚙ Settings**: provider (Claude subscription, Anthropic API, OpenAI, Gemini, or a local server such as Ollama or LM Studio), model, key, turn limit, token limit per request. **Test connection** lists the server's models. For a small local model, untick **The model can call tools**.
+- **Example scenes**: in Settings, **Open folder**, drop your own hip files there, then **Reindex**. Auguste starts from the example closest to your request and keeps its names and values. Give the files clear names and leave sticky notes in them: that is what the search reads.
 - Every tool call is one undo step in Houdini.
 
 ## Development

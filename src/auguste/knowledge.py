@@ -1,8 +1,4 @@
-"""node_card and rag_search, answered from the docs corpus built by `auguste.docs`.
-
-Search is plain keyword scoring over page titles and summaries. Step 3 replaces it with
-an embedding index and adds the user's example scenes.
-"""
+"""node_card and docs pages, read from the corpus built by `auguste.docs`. Search is in `auguste.rag`."""
 
 from __future__ import annotations
 
@@ -13,7 +9,6 @@ from pathlib import Path
 
 from auguste import paths
 
-MAX_RESULTS = 6
 MAX_PAGE_CHARS = 6000  # ~1.5k tokens of one page
 MAX_CARD_LINES = 60
 
@@ -51,6 +46,8 @@ def _one_card(folder: Path, name: str, parm_filter: str | None) -> str:
     if parm_filter:
         wanted = parm_filter.lower()
         lines = [line for line in lines if not line.startswith("- ") or wanted in line.lower()]
+    else:  # all parms: name, label, type, default and menu are enough; a filter shows the descriptions
+        lines = [line.partition("): ")[0] + ")" if line.startswith("- ") and "): " in line else line for line in lines]
     return "\n".join(lines[:MAX_CARD_LINES])
 
 
@@ -67,36 +64,11 @@ def _card_by_type(folder: Path, context: str, type_name: str) -> Path | None:
     return None
 
 
-def rag_search(query: str = "", source: str = "both", id: str | None = None) -> str:  # noqa: A002
-    """Search the docs by keywords, or read one page by id."""
+def read_page(page_id: str) -> str:
+    """One docs page by id, capped."""
     folder = docs_dir()
-    if folder is None:
-        return "No docs corpus found. Run: python -m auguste.docs build --hfs <houdini>"
-    if id:
-        return _read_page(folder, id)
-    if source == "examples":
-        return "No example scenes are indexed yet."
-    words = [word for word in re.findall(r"[a-z0-9_]+", query.lower()) if len(word) > 1]
-    scored = sorted(((_score(page, words), page) for page in _index(folder)), key=lambda pair: -pair[0])
-    hits = [page for score, page in scored[:MAX_RESULTS] if score > 0]
-    if not hits:
-        return f"No docs page matches '{query}'."
-    return "\n".join(f"{page['id']} - {page['title']}: {page['summary'][:140]}" for page in hits)
-
-
-def _score(page: dict, words: list[str]) -> float:
-    title = page["title"].lower()
-    name = page["id"].lower().rsplit("/", 1)[-1]
-    summary = page["summary"].lower()
-    score = 0.0
-    for word in words:
-        score += 4 * (word == name) + 3 * (word in title.split()) + 2 * (word in name) + (word in summary)
-    return score - 0.5 * (page["type"] not in ("node", "page", "vex"))  # nodes and guides first
-
-
-def _read_page(folder: Path, page_id: str) -> str:
-    path = folder / "pages" / f"{page_id}.md"
-    if not path.is_file():
+    path = folder / "pages" / f"{page_id}.md" if folder else None
+    if path is None or not path.is_file():
         return f"No page with id '{page_id}'."
     text = path.read_text("utf-8").split("---", 2)[-1].strip()
     if len(text) > MAX_PAGE_CHARS:

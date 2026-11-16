@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from auguste.agent import SYSTEM_PROMPT, log_tokens, run_tool, scene_block
+from auguste.agent import SYSTEM_PROMPT, log_tokens, request_block, run_tool
 from auguste.config import Settings
 from auguste.llm import tokens_used
 from auguste.mcp_endpoint import ToolEndpoint
@@ -82,7 +82,7 @@ class ClaudeCodeAgent:
         self._workdir.mkdir(parents=True, exist_ok=True)
         environment = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}  # approvals and sims can wait
         environment.pop("ANTHROPIC_API_KEY", None)  # bill the subscription, never a stray key
-        prompt = f"{scene_block(self.execute)}\n\n{text}"
+        prompt = request_block(self.execute, text, self.settings)
         self._process = subprocess.Popen(
             self._command(claude, prompt), cwd=self._workdir, env=environment, text=True, encoding="utf-8",
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW,

@@ -1,8 +1,8 @@
-"""One LLM call, streamed. Anthropic Messages API over plain urllib.
+"""One LLM call, streamed, over plain urllib: the Anthropic Messages API here, and
+OpenAI-compatible servers (OpenAI, Gemini, Ollama, LM Studio...) in `llm_openai`.
 
 No SDK on purpose: this runs inside Houdini's Python, where installing packages is a
-burden for the user. Other providers (OpenAI-compatible, local servers) come in step 4
-behind the same `chat` function.
+burden for the user. `chat` is the single entry point; `settings.provider` picks the format.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
+from auguste import llm_openai
 from auguste.config import Settings
 
 API_VERSION = "2026-10-21"
@@ -46,6 +47,9 @@ def chat(
     `on_text` receives the answer as it streams. Content blocks are returned exactly
     as the API sent them, so they can be appended to `messages` unchanged.
     """
+    if settings.provider == "openai":
+        request = llm_openai.build_request(system, messages, tools, settings)
+        return _send(request, settings, lambda r: llm_openai.read_stream(r, on_text, should_stop, settings.tool_calling))
     if not settings.key():
         raise LLMError("No API key. Open Settings and paste your Anthropic API key.")
     request = urllib.request.Request(
@@ -53,21 +57,38 @@ def chat(
         data=json.dumps(_body(system, messages, tools, settings)).encode("utf-8"),
         headers=_headers(settings),
     )
+    return _send(request, settings, lambda response: _read_stream(response, on_text, should_stop))
+
+
+def _send(request: urllib.request.Request, settings: Settings, read: Callable, timeout: float = 600):
+    """Open the request and hand the response to `read`; retry what is worth retrying."""
     for attempt in range(RETRIES + 1):
         try:
-            with urllib.request.urlopen(request, timeout=600, context=_ssl_context()) as response:
-                return _read_stream(response, on_text, should_stop)
+            with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
+                return read(response)
         except urllib.error.HTTPError as error:
             if error.code in RETRY_STATUS and attempt < RETRIES:
                 time.sleep(float(error.headers.get("retry-after") or 2 ** (attempt + 1)))
                 continue
             raise LLMError(_http_message(error)) from error
         except urllib.error.URLError as error:
-            if attempt < RETRIES:
+            if attempt < RETRIES and timeout > 60:
                 time.sleep(2 ** (attempt + 1))
                 continue
-            raise LLMError(f"Cannot reach {settings.base_url}: {error.reason}") from error
+            local = "localhost" in settings.base_url or "127.0.0.1" in settings.base_url
+            hint = " Is the local model server running?" if local else ""
+            raise LLMError(f"Cannot reach {settings.base_url}: {error.reason}.{hint}") from error
     raise LLMError("The model did not answer.")
+
+
+def list_models(settings: Settings) -> list[str]:
+    """Model names the provider offers. Costs no tokens: used by Test connection."""
+    openai = settings.provider == "openai"
+    headers = {"authorization": f"Bearer {settings.key()}"} if openai and settings.key() else {}
+    url = settings.base_url.rstrip("/") + ("/models" if openai else "/v1/models")
+    request = urllib.request.Request(url, headers=headers if openai else _headers(settings))
+    listed = _send(request, settings, lambda response: json.loads(response.read().decode("utf-8")), timeout=15)
+    return [str(model.get("id")) for model in listed.get("data") or []]
 
 
 def _headers(settings: Settings) -> dict:
@@ -156,7 +177,8 @@ def _apply_delta(block: dict, delta: dict, tool_json: dict, index: int, on_text:
 
 def _http_message(error: urllib.error.HTTPError) -> str:
     try:
-        detail = json.loads(error.read().decode("utf-8"))["error"]["message"]
+        problem = json.loads(error.read().decode("utf-8"))["error"]
+        detail = problem["message"] if isinstance(problem, dict) else problem
     except (ValueError, KeyError, TypeError):
         detail = error.reason
     hints = {401: "Check the API key in Settings.", 429: "Rate limit reached: wait a moment.",

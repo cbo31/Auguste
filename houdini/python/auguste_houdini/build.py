@@ -96,6 +96,7 @@ def _connect_inputs(node: hou.Node, inputs: list, by_name: dict, errors: list) -
             continue
         source_name, output = (entry["from"], entry.get("output", 0)) if isinstance(entry, dict) else (entry, 0)
         source = by_name.get(source_name) or node.parent().node(source_name) or hou.node(source_name)
+        source = source or _subnet_input(node.parent(), source_name)
         if source is None:
             errors.append(f"{node.name()}: input {index} source '{source_name}' not found")
             continue
@@ -103,6 +104,13 @@ def _connect_inputs(node: hou.Node, inputs: list, by_name: dict, errors: list) -
             node.setInput(index, source, int(output))
         except (hou.Error, TypeError) as error:
             errors.append(f"{node.name()}: cannot connect input {index} to {source_name}: {_message(error)}")
+
+
+def _subnet_input(parent: hou.Node, name: str):
+    """`input1`..`input4` name the incoming connections of the subnet that holds the node."""
+    number = name[5:] if name.startswith("input") else ""
+    inputs = parent.indirectInputs() if parent.type().name() == "subnet" else ()
+    return inputs[int(number) - 1] if number.isdigit() and 0 < int(number) <= len(inputs) else None
 
 
 def set_parms(node: hou.Node, parms: dict, errors: list) -> None:

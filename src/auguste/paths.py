@@ -29,6 +29,14 @@ def docs_root() -> Path:
     return data_dir() / "docs"
 
 
+def examples_dir() -> Path:
+    """Where the user drops example hip files; their summaries go in `.index` inside it.
+
+    $AUGUSTE_EXAMPLES points to another folder (demos, a shared studio folder).
+    """
+    return Path(os.environ.get("AUGUSTE_EXAMPLES") or data_dir() / "examples")
+
+
 def settings_file() -> Path:
     return data_dir() / "settings.json"
 

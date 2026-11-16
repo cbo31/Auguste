@@ -10,10 +10,12 @@ import json
 import time
 from collections.abc import Callable
 
-from auguste import knowledge, llm, paths
+from auguste import knowledge, llm, paths, rag
 from auguste.config import Settings
 from auguste.tools import LOCAL_TOOLS, TOOLS, confirmation_reason
 
+LOCAL_CALLS = {"node_card": knowledge.node_card, "rag_search": rag.rag_search}
+JSON_MODE_TURNS = 3
 MAX_RESULT_CHARS = 6000  # a tool result never puts more than ~1.5k tokens in the context
 
 SYSTEM_PROMPT = """\
@@ -21,32 +23,30 @@ You are Auguste, an assistant working inside the user's live Houdini session. Yo
 edit, debug and tidy node networks with the tools provided. Answer in the user's language.
 
 How to work
-- Each request starts with a <scene> summary. Use inspect_nodes for more detail; do not guess paths.
-- Before using a node type you are not certain about, call node_card once with all the \
-types you need. Use the internal parm names and menu tokens from the cards, never labels.
-- Build with ONE build_network call: a whole network as a single spec, nested with \
-`children` (a geo, subnet, lopnet or dopnet and its content together). Do not build node by node.
-- A spec with errors builds nothing: fix every reported error and send the whole spec again.
-- build_network and edit_network already return errors and output geometry counts. Call \
-verify only to cook at another frame or to check nodes you did not just change.
-- Set values directly on the nodes. Do not expose parms and do not add control nulls. Only when \
-the user asks for controls, or when a long chain of nodes forms one reusable unit (a brick wall \
-generator: size, brick size, counts), wrap that chain in a `subnet` inside the geo and put \
-`interface` on the subnet. Never put `interface` on a geo or any other object node.
-- Build what was asked, nothing more.
-- Prefer nodes over code. Use a wrangle (`code`) when no node combination does it. \
-run_python is the last resort and always needs the user's approval.
-- Never delete or overwrite the user's nodes unless asked. Deletes, saves, renders and caches ask for approval.
-- capture is expensive: only when the user asks to see the result or the look matters.
-- If a tool fails twice the same way, read the docs with rag_search instead of trying a third variation.
+- Each request starts with a <scene> summary. Use inspect_nodes for more; do not guess paths.
+- <examples> are the user's own setups: when one fits, start from its spec and keep its names, \
+values and conventions. <cards> are node cards already looked up for this request.
+- For other node types you are not certain about, call node_card once with all of them. Use \
+internal parm names and menu tokens, never labels.
+- Build with ONE build_network call: the whole network as one spec, nested with `children`. \
+A spec with errors builds nothing: fix every error and send it again.
+- build_network and edit_network already return errors and geometry counts. Call verify only \
+for another frame or for nodes you did not just change.
+- Build what was asked, nothing more: no animation, annotation or extra detail unless requested.
+- Set values on the nodes: no exposed parms, no control nulls. Only when the user asks for \
+controls, or when a long chain forms one reusable unit (a brick wall generator), wrap it in a \
+`subnet` inside the geo and put `interface` on the subnet, never on a geo or other object node.
+- Prefer nodes over code; a wrangle (`code`) when no node combination does it; run_python last.
+- Never delete or overwrite the user's nodes unless asked.
+- capture only when the user asks to see the result.
+- If a tool fails twice the same way, use rag_search instead of a third variation.
 
 Spec example
 {"parent": "/obj", "nodes": [{"type": "geo", "name": "rocks", "children": [
   {"type": "grid", "name": "ground", "parms": {"size": [10, 10]}},
   {"type": "scatter", "name": "points", "inputs": ["ground"], "parms": {"npts": 200}},
-  {"type": "attribwrangle", "name": "scale", "inputs": ["points"], "code": "@pscale = fit01(rand(@ptnum), 0.1, 0.4);"},
   {"type": "sphere", "name": "rock"},
-  {"type": "copytopoints", "name": "copy", "inputs": ["rock", "scale"]}]}]}
+  {"type": "copytopoints", "name": "copy", "inputs": ["rock", "points"]}]}]}
 
 When done, say in two or three sentences what you built. Do not restate the spec."""
 
@@ -69,10 +69,12 @@ class Agent:
     def run(self, text: str) -> None:
         """Handle one user request. Blocking: call it from a worker thread."""
         self.stopped = False
-        self.messages.append({"role": "user", "content": f"{scene_block(self.execute)}\n\n{text}"})
+        self.messages.append({"role": "user", "content": request_block(self.execute, text, self.settings)})
         request_tokens = 0
         try:
-            for turn in range(1, self.settings.max_turns + 1):
+            # Without tool calling: the spec, one corrected spec, then the answer.
+            turns = self.settings.max_turns if self.settings.tool_calling else min(self.settings.max_turns, JSON_MODE_TURNS)
+            for turn in range(1, turns + 1):
                 reply = llm.chat(SYSTEM_PROMPT, self.messages, self._tools(), self.settings,
                                  on_text=lambda chunk: self._emit("text", text=chunk),
                                  should_stop=lambda: self.stopped)  # fmt: skip
@@ -85,6 +87,8 @@ class Agent:
                            request=request_tokens, session=self.session_tokens)  # fmt: skip
                 if reply["stop_reason"] != "tool_use":
                     return self._emit("done", reason=_end_message(reply["stop_reason"]))
+                if not self.settings.tool_calling and turn == turns:  # a third spec: not built
+                    break
                 self.messages.append({"role": "user", "content": self._run_tools(reply["content"])})
                 if self.stopped:
                     return self._emit("done", reason="Stopped.")
@@ -93,6 +97,8 @@ class Agent:
                                                      "Raise it in Settings or split the task.")  # fmt: skip
                 if tokens_in > self.settings.max_context_tokens:
                     return self._emit("done", reason="This session's context is full. Start a new session.")
+            if not self.settings.tool_calling:
+                return self._emit("done", reason="The model did not produce a valid spec after one correction.")
             self._emit("done", reason=f"Turn limit reached ({self.settings.max_turns}). Raise it in Settings.")
         except llm.Stopped:
             self._drop_unanswered()
@@ -144,7 +150,7 @@ def _checked_call(agent, name: str, arguments: dict):
         return {"ok": False, "error": "The user declined this action. Do not retry it; ask what they prefer."}
     if name in LOCAL_TOOLS:
         try:
-            return getattr(knowledge, name)(**arguments)
+            return LOCAL_CALLS[name](**arguments)
         except TypeError as error:
             return {"ok": False, "error": f"bad arguments for {name}: {error}"}
     return agent.execute(name, arguments)
@@ -160,9 +166,14 @@ def capped(result):
     return text[:MAX_RESULT_CHARS] + f" [truncated: {len(text)} characters]"
 
 
-def scene_block(execute) -> str:
-    """The scene summary the loop puts in front of every request."""
-    return f"<scene>{_compact(execute('scene_summary', {}))}</scene>"
+def request_block(execute, text: str, settings: Settings) -> str:
+    """The request as the model gets it: the user's examples and node cards, the scene, then the text.
+
+    The loop does this search, not the model: it costs no model call and cannot be skipped.
+    """
+    found = rag.context(text, settings.rag_tokens) if settings.rag_tokens > 0 else ""
+    scene = f"<scene>{_compact(execute('scene_summary', {}))}</scene>"
+    return f"{found}\n{scene}\n\n{text}" if found else f"{scene}\n\n{text}"
 
 
 def _compact(value) -> str:
