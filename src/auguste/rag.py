@@ -2,7 +2,7 @@
 puts in front of each request: the user's examples first, then node cards.
 
 Keyword search with SQLite FTS5, from the standard library: requests are written in
-English, so no embedding model is needed (ADR 0004). The index lives in memory and is
+English, so no embedding model is needed. The index lives in memory and is
 rebuilt when the example summaries or the docs corpus change.
 """
 
