@@ -1,74 +1,66 @@
 # Auguste
 
-An AI assistant inside Houdini. Ask it in plain language to look at the scene, build networks or change parameters, and it does the work through Houdini's own API. Anything risky (running code, deleting nodes, saving or writing files) needs your approval first.
+An AI assistant inside Houdini. Ask it in plain language to build, edit, debug or tidy a network, and it does the work in your live scene. Anything risky (running code, deleting nodes, saving, rendering, caching) waits for your approval.
 
-Auguste runs on the **Claude Code subscription you already have**. It needs no API key and adds no per-token billing. Local models (Ollama, LM Studio…) are also supported through LiteLLM.
+Auguste runs on the **Claude subscription you already have**, through Claude Code: no API key, no per-token billing. An Anthropic API key works too. Other providers and local models are planned.
 
-> Status: MVP. Chat dialog in Houdini, agent sidecar, confirmation policy. RAG over your own files and Docker packaging are next.
+> Status: step 2 of the rebuild. Compact tools, chat panel, subscription and API backends. RAG over your own scenes is next.
 
 ## How it works
 
 ```
-Houdini ──(shelf: Start Session)──> Auguste dialog (PySide, stdlib only)
-                                        │  local HTTP, 127.0.0.1:8765
-                                        ▼
-                                  auguste serve  (sidecar)
-                                        │  claude -p  (your subscription)
-                                        ▼
-                                  fxhoudinimcp  ──>  Houdini plugin (hwebserver :8100)
+Houdini
+├─ Auguste panel (PySide)
+├─ scene tools: build_network, edit_network, inspect_nodes, verify, ...   (main thread)
+└─ local MCP endpoint, 127.0.0.1 ◄── Claude Code (`claude -p`, your subscription)
+                                      or: in-process loop ──► Anthropic API (API key)
 ```
 
-- **[fxhoudinimcp](https://github.com/healkeiser/fxhoudinimcp)** (pinned, MIT) provides the Houdini ↔ MCP layer: 216 tools. Auguste uses it as is, with no fork.
-- **The sidecar** (`auguste serve`) runs the agent. It drives the Claude Code CLI headless and translates its stream into chat events.
-- **The policy** sorts every tool into *safe*, *mutating* or *dangerous*. Dangerous calls always show an approval card in the dialog. If you decline, the tool never runs.
-- **The dialog** contains no LLM SDK. It only talks to the sidecar, and starts the sidecar if it isn't running.
+- **11 compact tools** instead of hundreds: about 1,400 tokens of tool schemas per turn. A whole network is built from one declarative spec, as one undo step; an invalid spec builds nothing and comes back with suggested fixes.
+- **Compact results**: counts, bounding boxes and error messages, never raw geometry.
+- **A local docs corpus** built from your installed Houdini help: one Markdown page per help page and one short card per node type.
+- Everything runs inside Houdini. No sidecar, no extra Python packages in Houdini.
+
+Design decisions: [docs/adr/](docs/adr/). Technical documentation: [docs/auguste-docs.md](docs/auguste-docs.md).
 
 ## Requirements
 
 - Houdini 21.0 or 22.0
-- Python 3.11+
-- [Claude Code](https://claude.com/claude-code), signed in: `claude auth login`
-- fxhoudinimcp's Houdini plugin installed: `python -m fxhoudinimcp install`
+- [Claude Code](https://claude.com/claude-code), signed in once: `claude auth login` (or an Anthropic API key)
+- Python 3.11+ outside Houdini, only to build the docs corpus and run the tests
 
 ## Install
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e .                 # add '.[local]' for local models, '.[dev]' for tests
-python -m fxhoudinimcp install   # Houdini plugin for the MCP layer
-auguste install-houdini ~/Library/Preferences/houdini/21.0/packages   # your Houdini packages dir
-cp .env.example .env             # optional settings
+pip install -e '.[dev]'
+
+# 1. Docs corpus from your installed Houdini (add --enrich to read real parameter names with hython)
+python -m auguste.docs build --hfs /path/to/houdini/install --enrich
+
+# 2. Houdini package file (use your own Houdini packages folder)
+python -m auguste.install ~/Library/Preferences/houdini/22.0/packages
 ```
 
-Restart Houdini, add the **Auguste** shelf, then click **Start Session**.
+Restart Houdini, then add the **Auguste** shelf and click **Start Session**, or open the **Auguste** pane tab.
 
 ## Usage
 
-- **In Houdini:** use the shelf → *Start Session*, then chat. Approve or decline dangerous actions on their cards. Use *Stop* to end a run.
-- **From a terminal:** `auguste chat` (prompts `y/N` for confirmations).
-- **Sidecar only:** `auguste serve [--port 8765]`.
-
-Common options: `--backend claude-code|litellm`, `--model sonnet` (or `ollama/qwen3`), `--max-turns 20`, `--ask-mutating` (also confirm mutating tools).
-
-## Configuration
-
-`.env` at the repo root. Real environment variables take precedence.
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `AUGUSTE_BACKEND` | `claude-code` | `claude-code` or `litellm` |
-| `AUGUSTE_MODEL` | account default | `sonnet` / `opus` / `haiku`, or a LiteLLM model id |
-| `AUGUSTE_CLAUDE` | auto-detect | Path to `claude` (Houdini started from the GUI doesn't get your shell PATH) |
-| `AUGUSTE_PORT` | `8765` | Sidecar port |
+- Type a request; the answer streams in. Each action shows as a line you can expand.
+- **Stop** interrupts the run. **＋** starts a new session with an empty context. The header shows the tokens used.
+- **⚙ Settings**: provider (Claude subscription or API key), model, turn limit, token limit per request.
+- Every tool call is one undo step in Houdini.
 
 ## Development
 
 ```bash
-pip install -e '.[dev]'
-pytest
+pytest                                                    # logic, no Houdini needed
+hython tests/hython/test_actions.py                       # scene tools
+QT_QPA_PLATFORM=offscreen hython tests/hython/test_end_to_end.py
+hython scripts/demo.py "create a geo called terrain with a noisy heightfield"   # real run, prints tokens
 ```
 
-Tasks are tracked with [Backlog.md](https://backlog.md) (`backlog task list`). See [docs/auguste-docs.md](docs/auguste-docs.md) for the full technical documentation.
+Tasks are tracked with [Backlog.md](https://backlog.md) (`backlog task list`).
 
 ## License
 

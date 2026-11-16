@@ -1,105 +1,110 @@
+"""Subscription backend: MCP endpoint and translation of Claude Code's stream. No CLI needed."""
+
+from __future__ import annotations
+
 import json
-import sys
-import textwrap
+import urllib.request
 
 import pytest
 
-from auguste.agent.claude_code import ClaudeCodeAgent, find_claude, short_name
+from auguste import claude_code, paths
+from auguste.config import Settings
+from auguste.mcp_endpoint import ToolEndpoint
+from auguste.tools import TOOLS
 
-# Stands in for the `claude` CLI: asks the permission callback like Claude Code
-# does, then prints stream-json lines.
-FAKE_CLAUDE = textwrap.dedent(
-    """
-    import json, sys, urllib.request
-    argv = sys.argv[1:]
-    open(LOG, "a").write(json.dumps(argv) + "\\n")
-    config = json.loads(argv[argv.index("--mcp-config") + 1])
-    url = config["mcpServers"]["auguste"]["args"][-1]
-    tool, args = TOOL
-    def out(m): print(json.dumps(m), flush=True)
-    out({"type": "system", "subtype": "init", "session_id": "s1"})
-    out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "mcp__fxhoudini__" + tool, "input": args}]}})
-    body = json.dumps({"tool_name": "mcp__fxhoudini__" + tool, "input": args, "tool_use_id": "t1"}).encode()
-    answer = json.loads(urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST")).read())
-    if answer["behavior"] == "allow":
-        out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "ran"}]}]}})
-    else:
-        out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": answer["message"]}]}})
-    out({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}})
-    out({"type": "result", "subtype": "success", "is_error": False, "session_id": "s1", "usage": {"input_tokens": 3, "output_tokens": 2}})
-    """
-)
+
+def post(url: str, message: dict):
+    request = urllib.request.Request(url, json.dumps(message).encode(), {"content-type": "application/json"})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return response.status, json.loads(response.read() or b"null")
+
+
+def test_endpoint_speaks_enough_mcp_for_claude_code():
+    calls = []
+    endpoint = ToolEndpoint(TOOLS, lambda name, arguments: calls.append((name, arguments)) or {"ok": True, "n": 1})
+    try:
+        _, hello = post(endpoint.url, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                       "params": {"protocolVersion": "2025-06-18"}})  # fmt: skip
+        assert hello["result"]["capabilities"] == {"tools": {}}
+        status, _ = post(endpoint.url, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        assert status == 202
+        _, listed = post(endpoint.url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = [tool["name"] for tool in listed["result"]["tools"]]
+        assert "build_network" in names and "inputSchema" in listed["result"]["tools"][0]
+        _, called = post(endpoint.url, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                        "params": {"name": "verify", "arguments": {"paths": ["/obj"]}}})  # fmt: skip
+        assert called["result"] == {"content": [{"type": "text", "text": '{"ok":true,"n":1}'}], "isError": False}
+        assert calls == [("verify", {"paths": ["/obj"]})]
+        with pytest.raises(urllib.error.HTTPError):  # wrong token
+            post(endpoint.url[:-5] + "wrong", {"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
+    finally:
+        endpoint.close()
+
+
+def test_endpoint_returns_screenshots_as_images_and_flags_errors():
+    endpoint = ToolEndpoint(TOOLS, lambda name, arguments: {"ok": True, "image": {"media_type": "image/jpeg", "data": "QUJD"}})
+    try:
+        image = endpoint.answer({"id": 1, "method": "tools/call", "params": {"name": "capture"}})["result"]
+        assert image["content"] == [{"type": "image", "data": "QUJD", "mimeType": "image/jpeg"}]
+        endpoint.call = lambda name, arguments: {"ok": False, "error": "nope"}
+        assert endpoint.answer({"id": 2, "method": "tools/call", "params": {"name": "x"}})["result"]["isError"] is True
+    finally:
+        endpoint.close()
 
 
 @pytest.fixture
-def fake_claude(tmp_path):
-    def make(tool, args):
-        log = tmp_path / "argv.log"
-        script = tmp_path / "claude"
-        script.write_text(f"#!{sys.executable}\nLOG = {str(log)!r}\nTOOL = {[tool, args]!r}\n{FAKE_CLAUDE}")
-        script.chmod(0o755)
-        return str(script), log
-
-    return make
+def agent(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    events = []
+    made = claude_code.ClaudeCodeAgent(Settings(max_request_tokens=5000), lambda n, a: {"ok": True}, lambda *a: False, events.append)
+    made.events = events
+    return made
 
 
-async def collect(agent, text="go"):
-    return [e.as_dict() async for e in agent.run(text)]
+def stream(event: dict) -> dict:
+    return {"type": "stream_event", "event": event, "session_id": "s1"}
 
 
-async def test_safe_tool_runs_without_asking(fake_claude, tmp_path):
-    claude, log = fake_claude("get_scene_info", {})
-    asked = []
-
-    async def confirm(call, tier):
-        asked.append(call)
-        return True
-
-    agent = ClaudeCodeAgent(confirm, claude=claude, servers=[], workdir=tmp_path)
-    events = await collect(agent)
-    assert [e["type"] for e in events] == ["tool_call", "tool_result", "text", "done"]
-    assert events[0]["name"] == "get_scene_info" and events[0]["tier"] == "safe"
-    assert events[-1] == {"type": "done", "reason": "finished", "tokens": 5}
-    assert asked == []
-    # the second run continues the same Claude Code session
-    await collect(agent)
-    first, second = [json.loads(line) for line in log.read_text().splitlines()]
-    assert "--resume" not in first and second[second.index("--resume") + 1] == "s1"
-    assert first[first.index("--tools") + 1] == ""
+def test_stream_becomes_text_and_token_events(agent):
+    state = {"request": 0, "turn": 0, "done": False}
+    lines = [
+        stream({"type": "message_start", "message": {"usage": {"input_tokens": 4, "cache_read_input_tokens": 3900}}}),
+        stream({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Done"}}),
+        stream({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 96}}),
+        {"type": "assistant", "message": {"id": "m1", "usage": {"output_tokens": 3}}},
+        {"type": "result", "subtype": "success", "is_error": False},
+    ]
+    for line in lines:
+        agent._handle(line, state)
+    assert agent.session_id == "s1"
+    assert agent.events == [
+        {"type": "text", "text": "Done"},
+        {"type": "usage", "turn": 1, "input": 3904, "output": 96, "request": 4000, "session": 4000},
+        {"type": "done", "reason": "", "error": False},
+    ]
 
 
-async def test_dangerous_tool_declined(fake_claude, tmp_path):
-    claude, _ = fake_claude("execute_python", {"code": "1"})
-
-    async def confirm(call, tier):
-        assert (call.id, call.name, tier.value) == ("t1", "execute_python", "dangerous")
-        return False
-
-    events = await collect(ClaudeCodeAgent(confirm, claude=claude, servers=[], workdir=tmp_path))
-    assert [e["type"] for e in events] == ["tool_call", "confirm", "tool_skipped", "text", "done"]
-    assert events[2]["reason"] == "declined"
+def test_failures_and_limits_are_reported(agent):
+    state = {"request": 0, "turn": 0, "done": False}
+    agent._handle({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in"}, state)
+    assert agent.events[-1] == {"type": "done", "reason": "Claude Code: Not logged in", "error": True}
+    state = {"request": 0, "turn": 0, "done": False}
+    agent._handle(stream({"type": "message_start", "message": {"usage": {"input_tokens": 6000}}}), state)
+    agent._handle(stream({"type": "message_delta", "usage": {"output_tokens": 10}}), state)
+    assert "Token limit" in agent.events[-1]["reason"] and state["done"]
 
 
-async def test_missing_cli(tmp_path):
-    agent = ClaudeCodeAgent(None, claude=str(tmp_path / "nope"), servers=[], workdir=tmp_path)
-    assert [e["type"] for e in await collect(agent)] == ["error", "done"]
+def test_tools_called_by_claude_code_go_through_approval(agent):
+    result = agent._call_tool("run_python", {"code": "1", "reason": "x"})
+    assert result["ok"] is False and "declined" in result["error"]
+    assert [event["type"] for event in agent.events] == ["tool_start", "tool_end"]
 
 
-def test_short_name():
-    assert short_name("mcp__fxhoudini__create_node") == "create_node"
-    assert short_name("Bash") == "Bash"
-
-
-def test_find_claude_prefers_env(monkeypatch):
-    monkeypatch.setenv("AUGUSTE_CLAUDE", "/custom/claude")
-    assert find_claude() == "/custom/claude"
-
-
-def test_find_claude_falls_back_to_install_location(monkeypatch, tmp_path):
-    binary = tmp_path / "claude"
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o755)
-    monkeypatch.delenv("AUGUSTE_CLAUDE", raising=False)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    monkeypatch.setattr("auguste.agent.claude_code.CLAUDE_LOCATIONS", (str(binary),))
-    assert find_claude() == str(binary)
+def test_command_restricts_claude_code_to_auguste_tools(agent):
+    agent._endpoint = type("E", (), {"url": "http://127.0.0.1:1/mcp/t"})()
+    agent.session_id = "s1"
+    command = agent._command("claude", "hello")
+    assert command[command.index("--tools") + 1] == ""
+    assert command[command.index("--allowedTools") + 1] == "mcp__auguste"
+    assert "--strict-mcp-config" in command and command[-2:] == ["--resume", "s1"]
+    assert '"type": "http"' in command[command.index("--mcp-config") + 1]
