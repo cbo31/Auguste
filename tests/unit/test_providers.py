@@ -165,3 +165,14 @@ def test_keys_go_to_the_keyring_when_there_is_one(tmp_path, monkeypatch):
     config.save(settings)
     assert "sk-secret" not in paths.settings_file().read_text() and vault == {("auguste", "OpenAI"): "sk-secret"}
     assert config.load().key() == "sk-secret"
+
+
+def test_examples_folder_is_inside_auguste_unless_chosen(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    monkeypatch.delenv("AUGUSTE_EXAMPLES", raising=False)
+    assert paths.examples_dir() == paths.install_root() / "examples"
+    assert (paths.install_root() / "src" / "auguste" / "paths.py").is_file()
+    config.save(Settings(examples_dir=str(tmp_path / "studio")))
+    assert paths.examples_dir() == tmp_path / "studio"
+    monkeypatch.setenv("AUGUSTE_EXAMPLES", str(tmp_path / "env"))
+    assert paths.examples_dir() == tmp_path / "env"

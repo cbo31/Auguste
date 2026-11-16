@@ -9,6 +9,7 @@ from auguste.agent import Agent
 from auguste.claude_code import ClaudeCodeAgent, find_claude
 
 from auguste_houdini.actions import run_action
+from auguste_houdini.background import BackgroundCommand, build_docs_command, docs_missing
 from auguste_houdini.settings_ui import SettingsDialog
 from auguste_houdini.widgets import (
     SUGGESTIONS, STYLE, ApprovalCard, AssistantMessage, C, Composer, Notice, Qt, QtCore,
@@ -58,6 +59,7 @@ class AugustePanel(QtWidgets.QWidget):
         self.setStyleSheet(STYLE)
         self.resize(520, 720)
         self.settings = config.load()
+        self._docs_build = None
         self.worker: AgentWorker | None = None
         self.rows: dict[str, ToolRow] = {}
         self.answer: AssistantMessage | None = None
@@ -156,8 +158,18 @@ class AugustePanel(QtWidgets.QWidget):
             ready, missing = bool(self.settings.key()), "No API key: open Settings"
             if self.settings.provider == "openai":  # local servers need no key, but a model must be chosen
                 ready, missing = bool(self.settings.model), "No model chosen: open Settings"
+        if ready and self._docs_build is not False and docs_missing():  # first start with this Houdini version: about 15 seconds, once
+            if self._docs_build is None:
+                self._docs_build = BackgroundCommand(self, build_docs_command(), self._docs_built)
+            ready, missing = False, "Preparing the Houdini docs (first start)..."
         self.status.setText(self.settings.model if ready else missing)
         self.status_dot.setStyleSheet(f"background: {C['safe'] if ready else C['accent']}; border-radius: 4px;")
+
+    def _docs_built(self, code: int, output: str) -> None:
+        self._docs_build = False  # one attempt per session, whatever the result
+        if code != 0 or docs_missing():  # Auguste still works, without node cards
+            self._add(Notice(f"The Houdini docs could not be built: {' '.join(output.split())[-300:]}", C["accent"]))
+        self._show_status()
 
     def open_settings(self) -> None:
         if SettingsDialog(self.settings, self).exec():

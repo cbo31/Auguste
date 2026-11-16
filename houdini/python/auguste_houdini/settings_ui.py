@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
-import subprocess
+import re
 from pathlib import Path
 
-import hou
 from auguste import claude_code, config, llm, paths
 
 from auguste_houdini import ingest
+from auguste_houdini.background import BackgroundCommand, hython
 from auguste_houdini.widgets import STYLE, Qt, QtCore, QtGui, QtWidgets, label
 
 CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
@@ -28,7 +28,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("Auguste settings")
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(460)
-        self._saved = settings
+        self._saved, self._signed_in = settings, False
         self.settings = settings = copy.deepcopy(settings)  # Cancel leaves the caller's settings untouched
         form = QtWidgets.QFormLayout(self)
         form.setContentsMargins(18, 16, 18, 16)
@@ -59,7 +59,18 @@ class SettingsDialog(QtWidgets.QDialog):
         test.setObjectName("Secondary")
         test.clicked.connect(self._test_connection)
 
+        self.account = label("", "Muted")
+        self.sign = QtWidgets.QPushButton("Sign in")
+        self.sign.setObjectName("Secondary")
+        self.sign.clicked.connect(self._sign_in_or_out)
+        account_row = QtWidgets.QHBoxLayout()
+        account_row.addWidget(self.account, 1)
+        account_row.addWidget(self.sign)
+        self.examples_dir = QtWidgets.QLineEdit(settings.examples_dir)
+        self.examples_dir.setPlaceholderText(str(paths.install_root() / "examples"))
+
         form.addRow("Provider", self.profile)
+        form.addRow("Claude account", account_row)
         form.addRow("Model", self.model)
         form.addRow("API key", self.key)
         form.addRow("Endpoint", self.base_url)
@@ -72,7 +83,8 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("Max turns per request", self.max_turns)
         form.addRow("Max tokens per request", self.max_tokens)
         form.addRow("Max tokens of examples and docs", self.rag_tokens)
-        form.addRow("Example scenes", self._example_buttons())
+        form.addRow("Example scenes folder", self.examples_dir)
+        form.addRow("", self._example_buttons())
         self.examples_note = label("", "Muted")
         form.addRow("", self.examples_note)
         form.addRow("", self.vision)
@@ -116,6 +128,45 @@ class SettingsDialog(QtWidgets.QDialog):
         where = "" if not api else (" The key goes to the system keyring." if config.keyring_available() else
                                     " The key is stored in your settings file, readable by you only.")  # fmt: skip
         self.note.setText(NOTES[settings.provider] + where)
+        self.sign.setEnabled(not api)
+        self._show_account()
+
+    def _show_account(self) -> None:
+        """Who is signed in to Claude Code, for the subscription profile."""
+        if self.settings.provider != "claude-code":
+            return self.account.setText("not used by this provider")
+        account = claude_code.account()
+        self._signed_in = bool(account.get("loggedIn"))
+        if claude_code.find_claude() is None:
+            self.account.setText("Claude Code is not installed")
+        elif self._signed_in:
+            self.account.setText(f"{account.get('email', 'signed in')} ({account.get('subscriptionType', 'plan unknown')})")
+        else:
+            self.account.setText("not signed in")
+        self.sign.setText("Sign out" if self._signed_in else "Sign in")
+
+    def _sign_in_or_out(self) -> None:
+        """Run `claude auth login` or `logout`: this is Claude Code's own account, for the whole computer."""
+        if self._signed_in:
+            question = "Sign out of Claude Code on this computer? Other tools that use Claude Code are signed out too."
+            buttons = QtWidgets.QMessageBox.StandardButton
+            if QtWidgets.QMessageBox.question(self, "Auguste", question) != buttons.Yes:
+                return
+        action = "logout" if self._signed_in else "login"
+        self.sign.setEnabled(False)
+        self.account.setText("signing out..." if self._signed_in else "waiting for the sign-in page in your browser...")
+        self._auth = BackgroundCommand(self, claude_code.auth_command(action), self._auth_done, self._auth_progress)
+
+    def _auth_progress(self, output: str) -> None:
+        link = re.search(r"https://\S+", output)
+        if link:  # the browser did not open by itself: the user can copy the address
+            self.account.setText(f"Open this page to sign in: {link.group(0)}")
+
+    def _auth_done(self, code: int, output: str) -> None:
+        self.sign.setEnabled(True)
+        self._show_account()
+        if code != 0:
+            self.note.setText(f"Claude Code: {' '.join(output.split())[-300:] or 'the command failed'}")
 
     def _read_fields(self) -> None:
         settings = self.settings
@@ -130,8 +181,8 @@ class SettingsDialog(QtWidgets.QDialog):
         """Ask the provider for its model list: proves endpoint and key, costs no tokens."""
         self._read_fields()
         if self.settings.provider == "claude-code":
-            ok = claude_code.signed_in()
-            return self.note.setText("Claude Code is signed in." if ok else "Claude Code is missing or not signed in.")
+            self._show_account()
+            return self.note.setText("Claude Code is signed in." if self._signed_in else "Claude Code is missing or not signed in.")
         QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             models = llm.list_models(self.settings)
@@ -150,7 +201,8 @@ class SettingsDialog(QtWidgets.QDialog):
         row = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        for text, action in (("Open folder", self._open_examples), ("Reindex", self._reindex)):
+        for text, action in (("Choose...", self._choose_examples), ("Open folder", self._open_examples),
+                             ("Reindex", self._reindex)):  # fmt: skip
             button = QtWidgets.QPushButton(text)
             button.setObjectName("Secondary")
             button.clicked.connect(action)
@@ -158,31 +210,33 @@ class SettingsDialog(QtWidgets.QDialog):
         layout.addStretch()
         return row
 
-    def _open_examples(self) -> None:
-        folder = paths.examples_dir()
+    def _examples_folder(self) -> Path:
+        """The folder typed in the dialog, or the default one inside Auguste's own folder."""
+        typed = self.examples_dir.text().strip()
+        folder = Path(typed).expanduser() if typed else paths.install_root() / "examples"
         folder.mkdir(parents=True, exist_ok=True)
-        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder)))
+        return folder
+
+    def _choose_examples(self) -> None:
+        chosen = QtWidgets.QFileDialog.getExistingDirectory(self, "Example scenes folder", str(self._examples_folder()))
+        if chosen:
+            self.examples_dir.setText(chosen)
+
+    def _open_examples(self) -> None:
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self._examples_folder())))
 
     def _reindex(self) -> None:
         """Summarise the example hips in a separate hython, so the open scene is not touched."""
-        folder = paths.examples_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        hython = Path(hou.getenv("HFS")) / "bin" / "hython"
-        self._ingest = subprocess.Popen([str(hython), ingest.__file__, str(folder)], text=True,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # fmt: skip
+        command = [hython(), ingest.__file__, str(self._examples_folder())]
         self.examples_note.setText("Indexing the example scenes...")
-        self._ingest_timer = QtCore.QTimer(self, interval=500, timeout=self._check_reindex)
-        self._ingest_timer.start()
+        self._ingest = BackgroundCommand(self, command, self._reindex_done)
 
-    def _check_reindex(self) -> None:
-        if self._ingest.poll() is None:
-            return
-        self._ingest_timer.stop()
+    def _reindex_done(self, code: int, output: str) -> None:
         try:
-            done = json.loads(self._ingest.stdout.read().strip().splitlines()[-1])
+            done = json.loads(output.strip().splitlines()[-1])
             text = f"{len(done['indexed'])} indexed, {len(done['up_to_date'])} up to date"
             text += f", {len(done['failed'])} failed: {', '.join(done['failed'])}" if done["failed"] else ""
-        except (ValueError, IndexError, KeyError):
+        except (ValueError, IndexError, KeyError, TypeError):
             text = "Indexing failed: hython did not answer."
         self.examples_note.setText(text)
 
@@ -200,6 +254,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.settings.max_turns = self.max_turns.value()
         self.settings.max_request_tokens = self.max_tokens.value()
         self.settings.rag_tokens = self.rag_tokens.value()
+        self.settings.examples_dir = self.examples_dir.text().strip()
         self.settings.vision = self.vision.isChecked()
         config.save(self.settings)
         vars(self._saved).update(vars(self.settings))

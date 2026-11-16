@@ -37,3 +37,6 @@ backup/
 Thumbs.db
 .idea/
 .vscode/
+
+# The user's example scenes (default RAG folder) and their index
+/examples/

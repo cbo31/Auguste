@@ -34,17 +34,28 @@ def find_claude() -> str | None:
     return next((path for path in candidates if path and os.access(path, os.X_OK)), None)
 
 
-def signed_in() -> bool:
-    """True when Claude Code is installed and logged in."""
+def account() -> dict:
+    """What `claude auth status` reports: loggedIn, email, subscriptionType. Empty when Claude Code is missing."""
     claude = find_claude()
     if claude is None:
-        return False
+        return {}
     try:
         out = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=20,
                              creationflags=NO_WINDOW)  # fmt: skip
-        return bool(json.loads(out.stdout).get("loggedIn"))
+        return json.loads(out.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return False
+        return {}
+
+
+def signed_in() -> bool:
+    """True when Claude Code is installed and logged in."""
+    return bool(account().get("loggedIn"))
+
+
+def auth_command(action: str) -> list[str]:
+    """`login` (opens the browser on the Claude subscription page) or `logout`. Both act on
+    Claude Code for the whole computer, not only on Auguste."""
+    return [find_claude() or "claude", "auth", action, *(["--claudeai"] if action == "login" else [])]
 
 
 class ClaudeCodeAgent:

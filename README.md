@@ -26,23 +26,17 @@ Design decisions: [docs/adr/](docs/adr/). Technical documentation: [docs/auguste
 ## Requirements
 
 - Houdini 21.0 or 22.0
-- [Claude Code](https://claude.com/claude-code), signed in once: `claude auth login` (or an Anthropic API key)
-- Python 3.11+ outside Houdini, only to build the docs corpus and run the tests
+- [Claude Code](https://claude.com/claude-code) for the Claude subscription (sign in from Auguste's Settings), or an API key, or a local model server
 
 ## Install
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e '.[dev]'
+1. Download `auguste-<version>.zip` and unzip it into your Houdini packages folder (create `packages` if it is missing). Both `auguste.json` and the `Auguste` folder go there:
+   - Windows: `C:\Users\USERNAME\Documents\houdini22.0\packages`
+   - macOS: `/Users/USERNAME/Library/Preferences/houdini/22.0/packages`
+   - Linux: `/home/USERNAME/houdini22.0/packages`
+2. Restart Houdini. Add the **Auguste** shelf (the **+** at the end of the shelf tabs, **Shelves**) and click **Start Session**, or open the **Auguste** pane tab.
 
-# 1. Docs corpus from your installed Houdini (add --enrich to read real parameter names with hython)
-python -m auguste.docs build --hfs /path/to/houdini/install --enrich
-
-# 2. Houdini package file (use your own Houdini packages folder)
-python -m auguste.install ~/Library/Preferences/houdini/22.0/packages
-```
-
-Restart Houdini, then add the **Auguste** shelf and click **Start Session**, or open the **Auguste** pane tab.
+The first start converts your Houdini's help into the docs Auguste reads (about 15 seconds, once per Houdini version).
 
 ## Usage
 
@@ -55,6 +49,9 @@ Restart Houdini, then add the **Auguste** shelf and click **Start Session**, or 
 ## Development
 
 ```bash
+python -m venv .venv && source .venv/bin/activate && pip install -e '.[dev]'
+python -m auguste.install ~/Library/Preferences/houdini/22.0/packages   # Houdini uses this repo directly
+python scripts/make_release.py                            # dist/auguste-<version>.zip, the drop-in release
 pytest                                                    # logic, no Houdini needed
 hython tests/hython/test_actions.py                       # scene tools
 QT_QPA_PLATFORM=offscreen hython tests/hython/test_end_to_end.py

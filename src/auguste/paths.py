@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -29,12 +30,26 @@ def docs_root() -> Path:
     return data_dir() / "docs"
 
 
-def examples_dir() -> Path:
-    """Where the user drops example hip files; their summaries go in `.index` inside it.
+def install_root() -> Path:
+    """Auguste's own folder: the repo, or the `Auguste` folder dropped in Houdini's packages."""
+    return Path(__file__).resolve().parents[2]
 
-    $AUGUSTE_EXAMPLES points to another folder (demos, a shared studio folder).
+
+def examples_dir() -> Path:
+    """Where the user's example hip files are; their summaries go in `.index` inside it.
+
+    $AUGUSTE_EXAMPLES, else the folder chosen in Settings, else `examples` in Auguste's folder.
     """
-    return Path(os.environ.get("AUGUSTE_EXAMPLES") or data_dir() / "examples")
+    chosen = os.environ.get("AUGUSTE_EXAMPLES") or _stored("examples_dir")
+    return Path(chosen).expanduser() if chosen else install_root() / "examples"
+
+
+def _stored(name: str):
+    """One value of the settings file, read without importing `config` (which imports this module)."""
+    try:
+        return json.loads(settings_file().read_text("utf-8")).get(name)
+    except (OSError, ValueError):
+        return None
 
 
 def settings_file() -> Path:

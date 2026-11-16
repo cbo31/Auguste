@@ -37,6 +37,7 @@ class Settings:
     max_turns: int = 25  # model calls per request
     max_request_tokens: int = 300_000  # input + output per request, then a clean stop
     max_context_tokens: int = 150_000  # size of one prompt; beyond it, start a new session
+    examples_dir: str = ""  # example hip files; empty: the `examples` folder inside Auguste's own folder
     rag_tokens: int = 4000  # examples and node cards put in front of a request; 0 turns it off
     vision: bool = True  # the model can read screenshots
     profiles: dict = field(default_factory=dict)  # name -> saved PROFILE_FIELDS of the other profiles

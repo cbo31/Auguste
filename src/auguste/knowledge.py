@@ -28,7 +28,7 @@ def node_card(types: list[str], parm_filter: str | None = None) -> str:
     """Cards for `context/type` names such as `sop/scatter`."""
     folder = docs_dir()
     if folder is None:
-        return "No docs corpus found. Run: python -m auguste.docs build --hfs <houdini>"
+        return "No docs corpus yet: it is built when the Auguste panel opens. Use the parm names you know."
     return "\n".join(_one_card(folder, name, parm_filter) for name in types)
 
 

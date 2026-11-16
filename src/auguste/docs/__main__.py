@@ -1,4 +1,4 @@
-"""CLI: `python -m auguste.docs build --hfs <path>`. No running Houdini needed."""
+"""CLI: `python -m auguste.docs build --hfs <path>`. No running Houdini needed; hython can run it too."""
 
 from __future__ import annotations
 
@@ -11,17 +11,11 @@ import sys
 import time
 from pathlib import Path
 
-import platformdirs
-
 from auguste.docs.build import build
+from auguste.paths import docs_root
 
 # $HFS itself, or the macOS application folder that contains it.
 HFS_LAYOUTS = ("", "Frameworks/Houdini.framework/Versions/Current/Resources")
-
-
-def docs_root() -> Path:
-    """Per-user folder holding one docs corpus per Houdini version."""
-    return Path(platformdirs.user_data_dir("auguste", appauthor=False)) / "docs"
 
 
 def find_hfs(path: Path) -> Path:

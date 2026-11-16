@@ -108,3 +108,24 @@ def test_command_restricts_claude_code_to_auguste_tools(agent):
     assert command[command.index("--allowedTools") + 1] == "mcp__auguste"
     assert "--strict-mcp-config" in command and command[-2:] == ["--resume", "s1"]
     assert '"type": "http"' in command[command.index("--mcp-config") + 1]
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="the fake CLI is a shell script")
+def test_account_and_auth_commands_use_the_cli(tmp_path, monkeypatch):
+    state = tmp_path / "signed_in"
+    cli = tmp_path / "claude"
+    cli.write_text(f"""#!/bin/sh
+if [ "$2" = "status" ]; then
+  if [ -f {state} ]; then echo '{{"loggedIn": true, "email": "a@b.c", "subscriptionType": "pro"}}'; else echo '{{"loggedIn": false}}'; fi
+elif [ "$2" = "login" ]; then touch {state}
+elif [ "$2" = "logout" ]; then rm -f {state}
+fi
+""")
+    cli.chmod(0o755)
+    monkeypatch.setenv("AUGUSTE_CLAUDE", str(cli))
+    assert claude_code.signed_in() is False
+    assert claude_code.auth_command("login") == [str(cli), "auth", "login", "--claudeai"]
+    __import__("subprocess").run(claude_code.auth_command("login"), check=True)
+    assert claude_code.account() == {"loggedIn": True, "email": "a@b.c", "subscriptionType": "pro"}
+    __import__("subprocess").run(claude_code.auth_command("logout"), check=True)
+    assert claude_code.signed_in() is False
