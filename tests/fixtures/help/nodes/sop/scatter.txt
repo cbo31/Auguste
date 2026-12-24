@@ -1,0 +1,69 @@
+= Scatter =
+
+#type: node
+#context: sop
+#internal: scatter
+#icon: SOP/scatter
+#tags: copy, random, points
+#version: 2.0
+#since: 14.0
+
+"""Scatters new points randomly across a surface or through a volume."""
+
+== Overview ==
+
+This node distributes new points across the surface in a roughly uniform pattern
+and optionally attempts to limit clumping and holes.
+
+You can use the generated points for a variety of purposes:
+* Specify birthing locations for particles.
+* Template points for [copying|Node:sop/copy].
+
+:include /shelf/scatter#includeme:
+
+== Making scattered points stick on changing geometry == (stick)
+
+:task: Stick scattered points to deforming geometry:
+
+        Deform the points on each frame using the [Attribute Interpolate node|Node:sop/attribinterpolate].
+
+        <!-- [Image:/images/nodes/sop/scatter_deform_network.png] -->
+
+        # Connect the static "rest" geometry to the input of the __Scatter__ node.
+
+        # Connect the output of __Scatter__ to the first input of __Attribute Interpolate__.
+
+@parameters
+
+Group:
+    #id: group
+
+    Group of primitives on which to generate points.
+
+Generate:
+    #id: generateby
+
+    The overall approach to use when generating points.
+
+    By Density:
+        Points will be distributed independently based on having a density over each primitive.
+    Count per Primitive:
+        Exactly the number of points specified will be generated on each primitive.
+
+Density Scale:
+    #id: densityscale
+
+    Value or multiplier indicating the density of points to generate.
+
+    This is off if __Force Total Count__ is on.
+
+    NOTE:
+        Texture map scale distortion will impact the resulting relative densities.
+
+:vimeo: Scatter SOP
+    #id: 406959356
+
+@related
+
+- [Node:sop/copy]
+- [Node:sop/attribinterpolate]

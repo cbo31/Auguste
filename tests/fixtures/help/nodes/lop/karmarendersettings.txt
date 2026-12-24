@@ -1,0 +1,48 @@
+#type: node
+#context: lop
+#internal: karmarendersettings
+#icon: LOP/karmarendersettings
+#since: 18.0
+
+= Karma Render Settings =
+
+"""Configure Render Settings for Karma."""
+
+The Karma Render Settings LOP creates [render vars|Node:lop/rendervar] and a [render settings|Node:lop/rendersettings] primitive, configured for Karma.
+
+@parameters
+
+Output Picture:
+    #id: picture
+
+    An output image filename (usually an `.EXR` file), or `ip` which renders the image in [MPlay|/mplay].
+
+:include rendersettings#camera:
+
+Engine Settings:
+    #id: engine
+
+    Select the rendering engine.
+
+    CPU:
+        Runs entirely on the CPU.
+
+    XPU:
+        The [XPU engine|/solaris/karma_xpu] uses available CPU and GPU resources.
+
+Simplified Shading:
+    Disable all shading and lighting.
+
+== Rendering == (rendering_tab)
+
+    === Sampling ===
+
+    ~~~ Secondary ~~~
+
+    TIP:
+        See the [Sampling|/solaris/kug/sampling] page of the Karma User Guide.
+
+    Min Secondary Samples:
+        #id: varianceaa_minsamples
+
+        Minimum number of rays to cast in per-component variance anti-aliasing.

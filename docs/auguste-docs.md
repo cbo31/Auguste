@@ -1,125 +1,86 @@
 # Auguste technical documentation
 
-This document covers the MVP: the agent sidecar, the confirmation policy and the Houdini dialog. For the roadmap see [plan.md](plan.md). For the backend decision see [adr/0001-subscription-backend.md](adr/0001-subscription-backend.md).
+How the current code is organised.
 
 ## 1. Components
 
 | Component | Location | Runs in | Role |
 |---|---|---|---|
-| Houdini dialog | `houdini/python/auguste_houdini/dialog.py` | Houdini (PySide6, PySide2 fallback) | Chat UI, tool rows, approval cards, stop button. Stdlib + Qt only. |
-| Shelf | `houdini/toolbar/auguste.shelf` | Houdini | *Start Session* → `auguste_houdini.show()` |
-| CLI | `src/auguste/cli.py` | venv Python | `serve`, `chat`, `install-houdini` |
-| HTTP API | `src/auguste/api/server.py` | sidecar (Starlette + uvicorn) | Sessions, streamed events, confirmations, stop |
-| Claude Code agent | `src/auguste/agent/claude_code.py` | sidecar | Default backend: drives `claude -p` |
-| Permission bridge | `src/auguste/agent/permission_mcp.py`, `callback.py` | Claude Code subprocess / sidecar | Routes every tool use back to Auguste's policy |
-| LiteLLM agent | `src/auguste/agent/loop.py`, `providers/`, `mcp_clients.py` | sidecar | Optional backend for local models; Auguste runs the tool loop itself |
-| Policy | `src/auguste/agent/policy.py` | sidecar | Tool tiers and confirmation rules |
-| Settings | `src/auguste/settings.py` | sidecar | Loads `.env` from the repo root |
-| Houdini MCP layer | `fxhoudinimcp==2.28.2` (dependency) | MCP server + Houdini plugin | 216 Houdini tools over `hwebserver` (port 8100) |
+| Panel | `houdini/python/auguste_houdini/panel.py`, `widgets.py`, `settings_ui.py` | Houdini (PySide6, PySide2 fallback) | Chat, action list, approval cards, Stop, token counter, settings |
+| Scene tools | `auguste_houdini/build.py`, `reads.py`, `extras.py` | Houdini main thread | `build_network`, `edit_network`, `inspect_nodes`, `verify`, `scene_summary`, `capture`, `annotate`, `run_job`, `run_python`, `undo` |
+| Dispatch | `auguste_houdini/actions.py`, `bridge.py` | Houdini | Name → function; hops to the main thread with `hdefereval` |
+| Tool declarations | `src/auguste/tools.py` | anywhere | The 11 schemas the model sees, and the approval rules |
+| Subscription backend | `src/auguste/claude_code.py`, `mcp_endpoint.py` | Houdini worker thread + `claude` process | Default. Claude Code runs the loop and calls the tools over a local MCP endpoint |
+| In-process loop | `src/auguste/agent.py`, `llm.py` | Houdini worker thread | API-key backend: Anthropic Messages API over `urllib`, streamed |
+| Providers | `src/auguste/llm.py`, `llm_openai.py` | anywhere | one streamed model call: Anthropic API, or any OpenAI-compatible server; conversion to the loop's block format |
+| Knowledge | `src/auguste/knowledge.py` | anywhere | `node_card` and docs pages, read from the docs corpus |
+| RAG | `src/auguste/rag.py` | anywhere | keyword search over the example scenes and the docs; the context put in front of each request |
+| Example export | `houdini/python/auguste_houdini/ingest.py` | hython, own process | turns each example hip into summaries and build_network specs |
+| Docs builder | `src/auguste/docs/` | venv Python, optional hython | Installed help → Markdown pages and node cards |
+| Settings | `src/auguste/config.py`, `paths.py` | anywhere | Per-user settings file and folders |
+| Installer | `src/auguste/install.py` | venv Python | Writes the Houdini package file |
 
-## 2. Request flow (Claude Code backend)
+`src/auguste` uses the standard library only, so it imports inside Houdini without installing anything.
 
-1. The user clicks **Start Session**. The dialog calls `GET /health`. If the sidecar doesn't answer, the dialog starts `$AUGUSTE_PYTHON -m auguste serve --port $AUGUSTE_PORT`, with logs in `<tmp>/auguste-sidecar.log`, and waits up to 90 s for it.
-2. The dialog calls `POST /sessions` and gets a `session_id`.
-3. The dialog sends a message with `POST /sessions/{sid}/messages`. The response is an NDJSON stream of events, read on a worker thread because Houdini's main thread has to stay free to execute the tool calls.
-4. `ClaudeCodeAgent` runs:
-   ```
-   claude -p --output-format stream-json --strict-mcp-config --mcp-config <fxhoudinimcp + auguste approve>
-          --permission-prompt-tool mcp__auguste__approve [--resume <session>] [--model ...] --max-turns N
-   ```
-   It removes `ANTHROPIC_API_KEY` from the environment so billing always stays on the subscription.
-5. Before each tool use, Claude Code calls `mcp__auguste__approve`. That stdio server posts to a one-run localhost callback with a random token in its path. There, `Policy` either allows the call or emits a `confirm` event and waits for the user.
-6. The user answers in the approval card, which sends `POST /sessions/{sid}/confirm {"id", "approved"}`. A declined call is never executed.
-7. Later messages continue the same Claude Code session with `--resume`.
+## 2. Request flow
 
-With `--backend litellm`, steps 4–5 are replaced by `Agent` in `loop.py`. Auguste opens its own MCP connections (`McpHub`), sends the tool specs to the model, applies `Policy` before each call, and enforces both `max_turns` and `max_tokens`.
+1. The panel starts a worker thread and calls `agent.run(text)` on the backend chosen in Settings.
+2. The backend calls `agent.request_block`: `rag.context` searches the user's examples, then node cards for the node types the request names, and puts them with a `<scene>` summary in front of the request. The loop does this, not the model: no model call, and it cannot be skipped.
+3. The model answers with text and tool calls. Each call goes through `agent.run_tool`:
+   - `tools.confirmation_reason` decides whether the user must approve (Python code, deletes, long or disk-writing jobs). A declined call never runs.
+   - `node_card` and `rag_search` are answered locally; scene tools run on Houdini's main thread.
+   - the result is serialised compactly and capped at 6,000 characters.
+4. Events (`text`, `tool_start`, `tool_end`, `usage`, `done`) go back to the panel through a Qt signal.
 
-## 3. HTTP API
+With the subscription backend, step 3 happens inside Claude Code: it calls `tools/call` on the local MCP endpoint, which runs the same `run_tool`.
 
-The API listens on `127.0.0.1` only.
-
-| Method | Path | Body | Response |
-|---|---|---|---|
-| GET | `/health` | — | `{ok, backend, model, auth, account}` (`tools` with LiteLLM) |
-| POST | `/sessions` | — | `{session_id}` |
-| POST | `/sessions/{sid}/messages` | `{text}` | NDJSON event stream. `409` if the session is busy |
-| POST | `/sessions/{sid}/confirm` | `{id, approved}` | `{ok}`. `404` if there is no pending call |
-| POST | `/sessions/{sid}/stop` | — | `{ok}` |
-| WS | `/sessions/{sid}/ws` | messages / confirmations | the same events |
-
-Event types: `text`, `tool_call` (with `tier`), `confirm`, `tool_result`, `tool_skipped` (with `reason`), `error`, `done` (with `reason`: `finished`, `stopped`, `max_turns`, `max_tokens`, `error`).
-
-## 4. Confirmation policy
-
-The source of truth is [fxhoudinimcp-tools.md](fxhoudinimcp-tools.md), which is mirrored in `policy.py`.
-
-- **safe**: read-only, runs without asking.
-- **mutating**: changes the scene but can be undone. Runs without asking unless `--ask-mutating` is set.
-- **dangerous**: always asks. Covers code execution, deletes, file writes, scene replacement, HDA changes, long cooks and renders, and process control.
-
-The tier is looked up in this order:
-1. `extra_tiers` (tools registered by other servers, e.g. the future `auguste-mcp`).
-2. A per-name override.
-3. The module default.
-4. **Unknown tools are dangerous.**
-
-Argument escalation then raises a call to *dangerous* when:
-- a capture/render tool is given an `output_path` (it writes a file);
-- a node-creating tool creates a `python` node type;
-- an expression is set with `language=python`;
-- a parameter named `python`, `pythoncode`, `code` or `script` is set.
-
-## 5. Houdini integration
-
-`auguste install-houdini <packages_dir>` writes `auguste.json`:
+## 3. build_network spec
 
 ```json
-{
-  "env": [
-    {"AUGUSTE": "<repo root>"},
-    {"AUGUSTE_PYTHON": "<venv python>"},
-    {"PYTHONPATH": {"value": "$AUGUSTE/houdini/python", "method": "append"}}
-  ],
-  "path": "$AUGUSTE/houdini"
-}
+{"parent": "/obj", "nodes": [{"type": "geo", "name": "rocks", "children": [
+  {"type": "grid", "name": "ground", "parms": {"size": [10, 10]}},
+  {"type": "scatter", "name": "points", "inputs": ["ground"], "parms": {"npts": 200}},
+  {"type": "attribwrangle", "name": "scale", "inputs": ["points"], "code": "@pscale = 0.2;"}]}]}
 ```
 
-The dialog starts the sidecar with `PYTHONHOME`, `PYTHONPATH` and `PYTHONSTARTUP` removed, so that Houdini's Python doesn't leak into the venv. Houdini started from the GUI has a minimal PATH, so `find_claude()` looks in `AUGUSTE_CLAUDE`, then `PATH`, then `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin` and `/usr/local/bin`.
+- `parms` values: a scalar, a list for a parm tuple, `{"expr": "...", "language": "hscript"|"python"}`, or `{"keys": [[frame, value], ...]}`.
+- `inputs`: source names in input order (siblings of the spec, existing nodes, or paths); `null` skips an input; `{"from": name, "output": 1}` picks another output; inside a subnet, `input1`..`input4` are the subnet's own inputs.
+- `interface`: spare parms on a subnet, each driving child parms through channel references: `[{"name": "count", "type": "int", "default": 200, "range": [1, 2000], "drives": ["points/npts"]}]`. Refused on any other node, object nodes included. By default values are set directly on the nodes; a subnet with an interface is for a long chain that forms one reusable unit, or when the user asks for controls.
+- Validation is done by building: all errors are collected, then everything created is destroyed if there is any error or on `dry_run`.
+- Checks ignore the internals of locked assets: their warnings are not the user's to fix.
 
-## 6. Configuration
+## 4. Examples and docs (RAG)
 
-| Variable | Default | Used by |
-|---|---|---|
-| `AUGUSTE_BACKEND` | `claude-code` | CLI |
-| `AUGUSTE_MODEL` | empty (account default) | CLI. Required with `litellm` |
-| `AUGUSTE_CLAUDE` | auto | `find_claude()` |
-| `AUGUSTE_PORT` | `8765` | CLI `serve`, dialog |
-| `AUGUSTE_PYTHON`, `AUGUSTE` | set by the Houdini package | dialog |
+- The user drops `.hip`, `.hipnc` or `.hiplc` files in the examples folder, then **Reindex**. Default: `examples` inside Auguste's own folder (the `Auguste` folder in Houdini's packages, or the repo). Settings: **Choose...** picks another folder, **Open folder** shows it. `$AUGUSTE_EXAMPLES` overrides both.
+- Reindex runs `hython ingest.py <folder>` as its own process: the open scene is not touched. A hip is exported again only when it is newer than its summary in `<folder>/.index/`.
+- One entry per root network (`/obj`, `/stage`...): a one-line summary, the sticky notes and box labels, and a build_network spec with the changed parms only. The inside of locked assets is left out.
+- Search is by keywords (SQLite FTS5). An example is used when it shares at least two words with the request, counting its file name, node types, summary and notes: a clear file name and a sticky note make an example findable.
+- Node cards are added only for node types the request names word for word, four at most, and not for types an example already shows.
+- `rag_tokens` (4,000 by default, 0 turns it off) caps what is added to a request.
 
-CLI flags: `--backend`, `--model`, `--max-turns` (20), `--max-tokens` (400k, LiteLLM only), `--ask-mutating`, `--port`.
+## 5. Providers
 
-## 7. Troubleshooting
+- Chosen in Settings, never in code. Profiles: Claude subscription (Claude Code), Anthropic API, OpenAI, Gemini, Ollama, LM Studio, Custom. Each keeps its own model, endpoint, key, tool-calling switch and context size.
+- **Claude account** (subscription profile): shows who is signed in to Claude Code, with **Sign in** / **Sign out**. They run `claude auth login` and `claude auth logout`, which act on Claude Code for the whole computer.
+- `openai` covers every OpenAI-compatible server. **Test connection** reads the server's model list (no tokens used) and fills the Model field.
+- Keys: system keyring when the `keyring` module is present, else the settings file; an empty key falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+- **The model can call tools** off: for small local models. Auguste sends no tool schemas, asks for one JSON build_network spec, builds it, and allows one correction.
 
-- **"Not signed in" in the dialog.** Run `claude auth login`. If `claude` isn't in a standard location, set `AUGUSTE_CLAUDE`. Auth is read once at startup, so kill the running sidecar to pick up changes.
-- **The sidecar runs old code or settings.** A sidecar that is already running is reused. Stop it (`lsof -i :8765` → kill), then click *Start Session* again.
-- **The sidecar doesn't start.** Check `<tmp>/auguste-sidecar.log`. Make sure `AUGUSTE_PYTHON` is set (re-run `install-houdini`).
-- **The tools can't reach Houdini.** Make sure the fxhoudinimcp plugin is installed and listening (ports 8100–8115).
-- **A usage limit was reached.** Subscription limits show up as `error` events.
+## 6. Install and first start
+
+- Release: `python scripts/make_release.py` writes `dist/auguste-<version>.zip` holding `auguste.json` and the `Auguste` folder (`houdini/`, `src/auguste/`, an empty `examples/`). The user unzips it into the Houdini packages folder; `auguste.json` finds the folder next to it through `$HOUDINI_PACKAGE_PATH`.
+- Development: `python -m auguste.install <packages folder>` writes a package file that points at the repo.
+- When the panel opens and no docs corpus exists for the running Houdini version, it runs `hython -m auguste.docs build --enrich` in the background (about 15 seconds), once per session at most.
+- Background commands (docs build, reindex, sign in and out) go through `auguste_houdini/background.py`.
+
+## 7. Limits and logs
+
+- Settings: max turns per request (25), max tokens per request (300,000), max context per prompt (150,000, in-process loop).
+- Token count = input + output of every model call, cached input included.
+- One line per model call is appended to `<user data>/auguste/logs/tokens.jsonl`.
+- Settings live in `<user data>/auguste/settings.json`; the docs corpus in `<user data>/auguste/docs/<houdini version>/`.
 
 ## 8. Tests
 
-```bash
-pip install -e '.[dev]'
-pytest            # tests/unit: policy, providers (mocked), loop, Claude Code stream translation, API
-```
-
-## 9. Roadmap
-
-| Task | Status |
-|---|---|
-| TASK-1 Adopt fxhoudinimcp | Done |
-| TASK-2 Agent sidecar, multi-provider loop, confirmation policy | Done |
-| TASK-7 Claude auth from the Houdini dialog | Done |
-| TASK-3 Houdini Python panel (dockable, replaces the dialog) | To do |
-| TASK-4 Personal RAG over user files (`auguste-mcp`, LanceDB) | To do |
-| TASK-5 Docker packaging | To do |
+- `pytest`: docs conversion, RAG search and context, the OpenAI-compatible adapter and profiles against a local fake server, agent loop with scripted replies, approval rules, stream parsing, MCP endpoint, Claude Code stream translation.
+- `tests/hython/`: scene tools on real nodes, example export and search on fixture scenes built by the test, and the whole chain with a scripted model and an offscreen panel.

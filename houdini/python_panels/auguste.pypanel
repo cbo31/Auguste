@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pythonPanelDocument>
+  <interface name="auguste" label="Auguste" icon="MISC_python" showNetworkNavigationBar="false" help_url="">
+    <script><![CDATA[from auguste_houdini.panel import create_panel
+
+
+def onCreateInterface():
+    return create_panel()
+]]></script>
+    <includeInPaneTabMenu menu_position="0" create_separator="false"/>
+  </interface>
+</pythonPanelDocument>

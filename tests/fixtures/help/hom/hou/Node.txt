@@ -1,0 +1,32 @@
+= hou.Node =
+#type: homclass
+#cppname: HOM_Node
+#superclass: hou.NetworkMovableItem
+#group: nodes
+
+"""The base class for all abstract nodes in Houdini (OP, APEX, etc.)"""
+
+The old `hou.Node` class is now
+[Hom:hou.OpNode].
+
+@methods
+
+== Hierarchy ==
+
+::`node(self, node_path)` -> [Hom:hou.Node] or `None`:
+    #cppname: HOM_Node::node
+    #replaces: /commands/opfind, /expressions/chsop
+    Return the node at the given path, or None if no such node exists.
+
+    See also [Hom:hou.Node#children].
+
+::`children(self)` -> `tuple` of [Hom:hou.Node]:
+    #cppname: HOM_Node::children
+    Return a list of nodes that are children of this node.
+
+    {{{
+    #!python
+    def pc(node):
+        for child in node.children():
+            print(child.name()[1:3])
+    }}}
